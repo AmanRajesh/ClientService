@@ -8,6 +8,7 @@ import org.example.clientservice.model.ClientProfile;
 import org.example.clientservice.model.ReviewRating;
 import org.example.clientservice.repository.ClientProfileRepository;
 import org.example.clientservice.repository.ReviewRatingRepository;
+import java.util.Comparator;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -198,4 +199,63 @@ public class ClientProfileService {
         if (p.getLatitude() != null && p.getLongitude() != null) complete++;
         return (complete * 100) / 4;
     }
+
+    public record WorkerRecommendationDto(
+            ClientProfileDto profile,
+            Integer matchScore,
+            Double distanceKm
+    ) {}
+
+
+    public Flux<WorkerRecommendationDto> getWorkerRecommendations(
+            String jobTitle, String jobDescription,
+            double jobLat, double jobLon,
+            int page, int size) {
+
+        long offset = (long) page * size;
+
+
+        return profileRepository.findClosestWorkers(jobLat, jobLon, size, offset)
+                .collectList()
+                .flatMapMany(workers -> {
+                    if (workers.isEmpty()) return Flux.empty();
+
+
+                    return groqService.getSemanticRelevanceScores(jobTitle, jobDescription, workers)
+                            .flatMapMany(scores -> {
+
+                                // 3. Sort & Map (Application Memory)
+                                return Flux.fromIterable(workers)
+                                        .map(worker -> {
+                                            // Get score or default to 0
+                                            int aiScore = scores.getOrDefault(worker.getUserId(), 0);
+
+                                            // Calculate display distance
+                                            double dist = calculateHaversineDistance(jobLat, jobLon, worker.getLatitude(), worker.getLongitude());
+
+                                            return new WorkerRecommendationDto(entityToDto(worker), aiScore, dist);
+                                        })
+
+                                        .sort(Comparator.comparingInt(WorkerRecommendationDto::matchScore).reversed()
+                                                .thenComparingDouble(WorkerRecommendationDto::distanceKm)
+                                                .thenComparing(w -> w.profile().averageRating(), Comparator.reverseOrder()));
+                            });
+                });
+    }
+
+
+    private double calculateHaversineDistance(double lat1, double lon1, Double lat2, Double lon2) {
+        if (lat2 == null || lon2 == null) return 0.0;
+        double R = 6371;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+                        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return Math.round(R * c * 100.0) / 100.0;
+    }
+
+
+
 }

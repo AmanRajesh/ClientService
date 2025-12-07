@@ -33,5 +33,16 @@ public interface ClientProfileRepository extends R2dbcRepository<ClientProfile, 
     @Query("SELECT * FROM client_profile WHERE recommendation_flag = true")
     Flux<ClientProfile> findAllActiveWorkers();
 
+    @Query("""
+        SELECT *, 
+        (6371 * acos(cos(radians(:jobLat)) * cos(radians(latitude)) * cos(radians(longitude) - radians(:jobLon)) + sin(radians(:jobLat)) * sin(radians(latitude)))) AS distance 
+        FROM client_profiles 
+        WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+        ORDER BY distance ASC 
+        LIMIT :limit OFFSET :offset
+    """)
+    Flux<ClientProfile> findClosestWorkers(double jobLat, double jobLon, int limit, long offset);
+
+
 
 }

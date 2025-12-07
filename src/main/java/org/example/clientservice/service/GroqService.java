@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -100,4 +101,77 @@ public class GroqService {
             return "{}";
         }
     }
+
+    public Mono<Map<String, Integer>> getSemanticRelevanceScores(String jobTitle, String jobDescription, List<ClientProfile> workers) {
+        if (workers.isEmpty()) return Mono.just(Map.of());
+
+        // 1. Prepare Data for AI
+        StringBuilder workerList = new StringBuilder();
+        for (ClientProfile p : workers) {
+            String skills = p.getSkills() != null ? String.join(", ", p.getSkills()) : "General";
+            String summary = p.getAiGeneratedSummary() != null ?
+                    p.getAiGeneratedSummary().replace("\n", " ").substring(0, Math.min(p.getAiGeneratedSummary().length(), 200))
+                    : "No summary";
+
+            workerList.append(String.format("- ID: %s | Skills: [%s] | Bio: %s\n",
+                    p.getUserId(), skills, summary));
+        }
+
+        // 2. The Prompt
+        String prompt = String.format("""
+            JOB: %s
+            DESC: %s
+            
+            CANDIDATES:
+            %s
+            
+            TASK: Rate each candidate (0-100) on fit.
+            - 90-100: Exact Match (e.g. 'React' for 'Frontend').
+            - 50-80: Related (e.g. 'Node' for 'Backend').
+            - 0-30: Irrelevant.
+            
+            OUTPUT JSON ONLY: {"worker_id": score_int, ...}
+            """, jobTitle, jobDescription, workerList.toString());
+
+        Map<String, Object> requestBody = Map.of(
+                "model", model,
+                "messages", List.of(
+                        Map.of("role", "system", "content", "You are a hiring AI. JSON output only."),
+                        Map.of("role", "user", "content", prompt)
+                ),
+                "response_format", Map.of("type", "json_object")
+        );
+
+        return webClientBuilder.build()
+                .post()
+                .uri(apiUrl)
+                .header("Authorization", "Bearer " + apiKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(requestBody)
+                .retrieve()
+                .bodyToMono(String.class)
+                .map(this::parseScores)
+                .timeout(java.time.Duration.ofSeconds(3)) // Fail if AI takes > 3 seconds
+                .onErrorResume(e -> {
+                    log.error("⚠️ AI Scoring Failed (Timeout/Error). Falling back to basic sort. Error: {}", e.getMessage());
+                    return Mono.just(Map.of()); // Return empty map -> Code continues using distance/rating
+                });
+    }
+
+    private Map<String, Integer> parseScores(String jsonResponse) {
+        try {
+            JsonNode root = objectMapper.readTree(jsonResponse);
+            String content = root.path("choices").get(0).path("message").path("content").asText();
+            JsonNode scoresNode = objectMapper.readTree(content);
+
+            Map<String, Integer> scores = new HashMap<>();
+            scoresNode.fields().forEachRemaining(entry ->
+                    scores.put(entry.getKey(), entry.getValue().asInt()));
+            return scores;
+        } catch (Exception e) {
+            log.warn("Failed to parse Groq JSON, skipping scoring.");
+            return Map.of();
+        }
+    }
+
 }

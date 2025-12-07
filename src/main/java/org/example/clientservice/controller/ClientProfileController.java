@@ -29,6 +29,20 @@ public class ClientProfileController {
                 .map(ResponseEntity::ok);
     }
 
+    @GetMapping("/recommendations")
+    public Mono<ResponseEntity<Flux<ClientProfileService.WorkerRecommendationDto>>> getWorkerRecommendations(
+            @RequestParam String jobTitle,
+            @RequestParam(required = false, defaultValue = "") String jobDescription,
+            @RequestParam double latitude,
+            @RequestParam double longitude,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size) {
+
+        return Mono.just(ResponseEntity.ok(
+                clientProfileService.getWorkerRecommendations(jobTitle, jobDescription, latitude, longitude, page, size)
+        ));
+    }
+
 
     @PutMapping("/{userId}")
     public Mono<ResponseEntity<ClientProfileDto>> updateClientProfile(
